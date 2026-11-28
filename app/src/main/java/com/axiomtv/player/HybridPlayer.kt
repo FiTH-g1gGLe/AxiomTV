@@ -244,6 +244,7 @@ class HybridPlayer(
         }
         lastPlayAt = now
         liveRetried = false
+        freezeRecoveries = 0
         startJob?.cancel()
         startJob =
             scope.launch {
@@ -410,6 +411,7 @@ class HybridPlayer(
         if (request?.isLive == true) {
             startJob?.cancel()
             timeoutJob?.cancel()
+            freezeJob?.cancel()
             active.stop()
             stoppedInBackground = true
             Timber.i("App hidden: live stopped")
@@ -427,7 +429,73 @@ class HybridPlayer(
         request?.let { play(it) }
     }
 
+    // ---- Freeze watch (live TV): like TiviMate, reopen the stream when the picture stops without an error ----
+    private var freezeJob: kotlinx.coroutines.Job? = null
+    private var freezeRecoveries = 0
+    private var lastFreezeRecovery = 0L
+
+    /**
+     * While live TV plays, checks every second that the picture is still moving. If it's stuck buffering, the
+     * position stops advancing, or the provider closes the stream, for [LIVE_FREEZE_SECONDS], the stream is reopened.
+     * After [MAX_FREEZE_RECOVERIES] reopenings within a minute of each other, the normal error is shown.
+     */
+    private fun startFreezeWatch() {
+        freezeJob?.cancel()
+        if (request?.isLive != true) return
+        freezeJob =
+            scope.launch {
+                var lastPosition = -1L
+                var stuckSeconds = 0
+                while (true) {
+                    delay(1000)
+                    val active = player ?: continue
+                    if (!hasStarted || !active.playWhenReady || errorInfo != null) {
+                        stuckSeconds = 0
+                        lastPosition = -1L
+                        continue
+                    }
+                    val position = active.currentPosition
+                    val stuck =
+                        if (active.playbackState == Player.STATE_IDLE) {
+                            lastPosition = -1L
+                            false
+                        } else when (active.playbackState) {
+                            // (idle isn't counted: that's AxiomTV stopping on purpose, e.g. the sleep timer)
+                            Player.STATE_BUFFERING, Player.STATE_ENDED -> true
+                            Player.STATE_IDLE -> false
+                            else -> lastPosition >= 0 && position == lastPosition
+                        }
+                    lastPosition = position
+                    stuckSeconds = if (stuck) stuckSeconds + 1 else 0
+                    // A minute of good picture since the last reopening: start counting from zero again
+                    if (!stuck && freezeRecoveries > 0 && System.currentTimeMillis() - lastFreezeRecovery > 60_000L) freezeRecoveries = 0
+                    val closed = active.playbackState == Player.STATE_ENDED
+                    if (stuckSeconds >= LIVE_FREEZE_SECONDS || (closed && stuckSeconds >= 2)) {
+                        recoverFromFreeze(if (closed) "the provider closed the stream" else "the picture froze")
+                        return@launch
+                    }
+                }
+            }
+    }
+
+    private fun recoverFromFreeze(why: String) {
+        if (freezeRecoveries >= MAX_FREEZE_RECOVERIES) {
+            Timber.w("Live stream keeps freezing (%s), giving up after %d tries", why, freezeRecoveries)
+            fail("the stream keeps freezing")
+            return
+        }
+        freezeRecoveries++
+        lastFreezeRecovery = System.currentTimeMillis()
+        Timber.w("Live: %s, reopening the stream (%d/%d)", why, freezeRecoveries, MAX_FREEZE_RECOVERIES)
+        showNotice("Picture froze, reconnecting…")
+        scope.launch {
+            triedEngines -= engine
+            start(engine)
+        }
+    }
+
     fun release() {
+        freezeJob?.cancel()
         startJob?.cancel()
         timeoutJob?.cancel()
         player?.let {
@@ -474,6 +542,7 @@ class HybridPlayer(
         } else {
             active.setMediaItem(MediaItem.fromUri(current.url))
         }
+        startFreezeWatch()
         if (active.isCommandAvailable(Player.COMMAND_PREPARE)) {
             active.prepare()
             active.playWhenReady = true
@@ -665,6 +734,12 @@ class HybridPlayer(
                 .build()
         }
         private const val MAX_RECONNECTS = 3
+
+        /** Seconds of a frozen live picture before AxiomTV reopens the stream. */
+        private const val LIVE_FREEZE_SECONDS = 6
+
+        /** Reopenings in a row (less than a minute of good picture between them) before showing an error. */
+        private const val MAX_FREEZE_RECOVERIES = 5
 
         private fun isNetworkError(error: PlaybackException) =
             error.errorCode in
