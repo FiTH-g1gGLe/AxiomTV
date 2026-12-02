@@ -494,6 +494,16 @@ class AxiomViewModel
             }
         }
 
+        suspend fun channelByNumber(
+            account: AccountEntity,
+            number: Int,
+        ): ChannelEntity? = repository.channelByNumber(account.id, number)
+
+        suspend fun channelById(
+            account: AccountEntity,
+            streamId: Long,
+        ): ChannelEntity? = repository.channelById(account.id, streamId)
+
         fun selectCategory(categoryId: String?) {
             selectedCategory.value = categoryId
         }

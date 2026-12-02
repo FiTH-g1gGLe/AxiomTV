@@ -30,6 +30,16 @@ class AxiomRepository
         /** Channels the provider keeps catch-up for */
         fun archiveChannels(accountId: Long): Flow<List<ChannelEntity>> = dao.observeArchiveChannels(accountId)
 
+        suspend fun channelByNumber(
+            accountId: Long,
+            number: Int,
+        ): ChannelEntity? = dao.channelByNumber(accountId, number)
+
+        suspend fun channelById(
+            accountId: Long,
+            streamId: Long,
+        ): ChannelEntity? = dao.channelById(accountId, streamId)
+
         fun channels(
             accountId: Long,
             categoryId: String?,

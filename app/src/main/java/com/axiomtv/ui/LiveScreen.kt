@@ -85,6 +85,7 @@ import com.axiomtv.data.ChannelEntity
 import com.axiomtv.player.EngineChoice
 import com.axiomtv.player.HybridPlayer
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
@@ -184,6 +185,11 @@ fun LiveScreen(
     }
 
     var zapping by remember { mutableStateOf(false) }
+    // Number keys: the channel number typed so far, and the channel before this one (0 = flick back to it)
+    var typedNumber by remember { mutableStateOf("") }
+    var previousChannelId by remember { mutableStateOf<Long?>(null) }
+    var liveHint by remember { mutableStateOf<String?>(null) }
+    var liveHintCount by remember { mutableIntStateOf(0) }
     LaunchedEffect(playing?.streamId) {
         val channel = playing ?: return@LaunchedEffect
         if (zapping) {
@@ -191,6 +197,7 @@ fun LiveScreen(
             zapping = false
             delay(350)
         }
+        viewModel.lastChannelId.takeIf { it > 0 && it != channel.streamId }?.let { previousChannelId = it }
         viewModel.lastChannelId = channel.streamId
         sleeping = false
         val request = viewModel.liveRequest(account, channel)
@@ -214,7 +221,7 @@ fun LiveScreen(
     }
 
     SleepTimerEffect {
-        hybrid.player?.stop()
+        hybrid.stopLive()
         sleeping = true
     }
 
@@ -240,6 +247,89 @@ fun LiveScreen(
         zapping = true
         playing = channels[next]
         infoPulse++
+    }
+
+    fun tuneTo(channel: ChannelEntity) {
+        if (channels.none { it.streamId == channel.streamId }) {
+            // Not in the group on screen: switch to All channels so Up/Down carry on from it
+            viewModel.selectCategory(null)
+            playingGroup = null
+        }
+        playing = channel
+        infoPulse++
+    }
+
+    fun showLiveHint(text: String) {
+        liveHint = text
+        liveHintCount++
+    }
+
+    // Typed a channel number: tune it after a short pause (or straight away at 4 digits)
+    LaunchedEffect(typedNumber) {
+        if (typedNumber.isEmpty()) return@LaunchedEffect
+        if (typedNumber.length < 4) delay(1500)
+        val number = typedNumber.toIntOrNull()
+        typedNumber = ""
+        val channel = number?.let { viewModel.channelByNumber(account, it) }
+        if (channel != null) tuneTo(channel) else showLiveHint("No channel $number")
+    }
+
+    LaunchedEffect(liveHintCount) {
+        if (liveHintCount == 0) return@LaunchedEffect
+        delay(3000)
+        liveHint = null
+    }
+
+    fun handleLiveKey(key: Key): Boolean {
+        val digit = DIGIT_KEYS[key]
+        if (digit != null) {
+            if (typedNumber.isEmpty() && digit == 0) {
+                // 0 on its own: back to the previous channel
+                val previous = previousChannelId
+                if (previous == null) {
+                    showLiveHint("No previous channel yet")
+                } else {
+                    scope.launch { viewModel.channelById(account, previous)?.let { tuneTo(it) } }
+                }
+            } else if (typedNumber.length < 4) {
+                typedNumber += digit
+            }
+            return true
+        }
+        val shifted = hybrid.timeshift != HybridPlayer.LiveTimeshift.LIVE
+        return when (key) {
+            Key.MediaPlayPause -> {
+                hybrid.toggleLivePause()
+                true
+            }
+            Key.MediaPause -> {
+                if (!shifted || hybrid.player?.playWhenReady == true) hybrid.toggleLivePause()
+                true
+            }
+            Key.MediaPlay -> {
+                if (shifted && hybrid.player?.playWhenReady != true) hybrid.toggleLivePause()
+                true
+            }
+            Key.MediaFastForward, Key.MediaNext, Key.MediaSkipForward -> {
+                if (shifted) {
+                    hybrid.goLive()
+                    showLiveHint("Back to live")
+                }
+                true
+            }
+            Key.MediaRewind, Key.MediaPrevious, Key.MediaSkipBackward -> {
+                // Start the programme again from the beginning, where the provider keeps catch-up
+                val channel = playing
+                val programme = nowNext.first
+                if (channel != null && programme != null && channel.hasArchive) {
+                    onPlayCatchup(channel, programme)
+                } else {
+                    showLiveHint("Start over needs catch-up on this channel")
+                }
+                true
+            }
+            else -> false
+        }
     }
 
     fun openDrawer() {
@@ -406,9 +496,12 @@ fun LiveScreen(
                 },
                 onOpenMenu = { openMenu() },
                 onCloseMenu = { menuOpen = false },
-                onMenuMove = { step -> menuSelection = (menuSelection + step + choices.size + 2) % (choices.size + 2) },
+                onMenuMove = { step -> menuSelection = (menuSelection + step + choices.size + 3) % (choices.size + 3) },
                 onPick = { pick(it) },
                 onShowInfo = { infoPulse++ },
+                onLivePause = { hybrid.toggleLivePause() },
+                onGoLive = { hybrid.goLive() },
+                onExtraKey = { handleLiveKey(it) },
                 nowProgramme = nowNext.first,
                 nextProgramme = nowNext.second,
                 sleepLabel = sleepLabel,
@@ -452,6 +545,14 @@ fun LiveScreen(
                 sleeping = false
                 playing?.let { hybrid.play(viewModel.liveRequest(account, it)) }
             }
+        }
+
+        if (!guideOpen) {
+            LiveExtras(
+                hybrid = hybrid,
+                typedNumber = typedNumber,
+                hint = liveHint,
+            )
         }
 
         if (showNotice) {
@@ -509,6 +610,10 @@ private fun FullscreenLayer(
     nowProgramme: ProgrammeEntity? = null,
     nextProgramme: ProgrammeEntity? = null,
     sleepLabel: String = "Sleep: Off",
+    onLivePause: () -> Unit = {},
+    onGoLive: () -> Unit = {},
+    /** Keys handled by the Live screen itself (number keys, play/pause...) before the usual ones */
+    onExtraKey: (Key) -> Boolean = { false },
 ) {
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
@@ -599,7 +704,11 @@ private fun FullscreenLayer(
                             Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                                 when {
                                     menuSelection == choices.size -> SleepTimer.cycle()
-                                    menuSelection > choices.size -> onAspect()
+                                    menuSelection == choices.size + 1 -> onAspect()
+                                    menuSelection == choices.size + 2 -> {
+                                        onCloseMenu()
+                                        onLivePause()
+                                    }
                                     else -> onPick(choices[menuSelection])
                                 }
                                 true
@@ -613,6 +722,8 @@ private fun FullscreenLayer(
                             else -> false
                         }
                     } else if (errorInfo != null && errorState.handleKey(event.key, errorActions)) {
+                        true
+                    } else if (onExtraKey(event.key)) {
                         true
                     } else {
                         when (event.key) {
@@ -769,7 +880,7 @@ private fun FullscreenLayer(
                     }
                     NowNextLines(nowProgramme, nextProgramme)
                     Text(
-                        text = "OK: channels · Left: guide · Up/Down: zap · Right: picture & sleep · Menu: audio & subs",
+                        text = "OK: channels · Left: guide · Up/Down: zap · 0: last channel · Play/Pause: pause live · Right: more",
                         color = AxiomColors.TextMuted,
                         fontSize = 12.sp,
                         maxLines = 1,
@@ -812,6 +923,14 @@ private fun FullscreenLayer(
                 onExtra = { SleepTimer.cycle() },
                 aspectLabel = "Picture: ${hybrid.aspect.label}",
                 onAspect = onAspect,
+                pauseLabel =
+                    when (hybrid.timeshift) {
+                        HybridPlayer.LiveTimeshift.LIVE -> "Pause live TV"
+                        HybridPlayer.LiveTimeshift.PAUSED -> "Resume"
+                        HybridPlayer.LiveTimeshift.BEHIND -> if (hybrid.player?.playWhenReady == false) "Resume" else "Pause"
+                    },
+                pauseHint = "Or press Play/Pause on your remote · Fast-forward = back to live",
+                onPause = onLivePause,
             )
         }
     }
@@ -830,6 +949,10 @@ fun EngineMenu(
     /** Optional picture-shape row under that */
     aspectLabel: String? = null,
     onAspect: () -> Unit = {},
+    /** Optional pause row (live TV) */
+    pauseLabel: String? = null,
+    pauseHint: String = "",
+    onPause: () -> Unit = {},
 ) {
     Column(
         modifier =
@@ -926,6 +1049,21 @@ fun EngineMenu(
                     color = if (highlighted) AxiomColors.OnGold else AxiomColors.TextMuted,
                     fontSize = 13.sp,
                 )
+            }
+        }
+        pauseLabel?.let { label ->
+            val highlighted = selection == choices.size + 2
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (highlighted) AxiomColors.Gold else Color.Transparent)
+                        .clickable { onPause() }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                Text(label, color = if (highlighted) AxiomColors.OnGold else AxiomColors.Text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                Text(pauseHint, color = if (highlighted) AxiomColors.OnGold else AxiomColors.TextMuted, fontSize = 13.sp)
             }
         }
     }
@@ -1067,3 +1205,94 @@ fun SleepOverlay(onResume: () -> Unit) {
 }
 
 private fun clockText(): String = java.text.SimpleDateFormat("HH:mm", java.util.Locale.UK).format(java.util.Date())
+
+private val DIGIT_KEYS =
+    mapOf(
+        Key.Zero to 0, Key.One to 1, Key.Two to 2, Key.Three to 3, Key.Four to 4,
+        Key.Five to 5, Key.Six to 6, Key.Seven to 7, Key.Eight to 8, Key.Nine to 9,
+        Key.NumPad0 to 0, Key.NumPad1 to 1, Key.NumPad2 to 2, Key.NumPad3 to 3, Key.NumPad4 to 4,
+        Key.NumPad5 to 5, Key.NumPad6 to 6, Key.NumPad7 to 7, Key.NumPad8 to 8, Key.NumPad9 to 9,
+    )
+
+private fun clockSpan(ms: Long): String {
+    val total = (ms / 1000).coerceAtLeast(0)
+    val h = total / 3600
+    val m = (total % 3600) / 60
+    val sec = total % 60
+    return if (h > 0) String.format(java.util.Locale.UK, "%d:%02d:%02d", h, m, sec) else String.format(java.util.Locale.UK, "%d:%02d", m, sec)
+}
+
+/** Paused / behind-live badge, the channel number being typed, and short hints. */
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.LiveExtras(
+    hybrid: HybridPlayer,
+    typedNumber: String,
+    hint: String?,
+) {
+    val shift = hybrid.timeshift
+    if (shift != HybridPlayer.LiveTimeshift.LIVE) {
+        val now by produceState(System.currentTimeMillis(), shift) {
+            while (true) {
+                value = System.currentTimeMillis()
+                delay(1000)
+            }
+        }
+        val pausedNow = shift == HybridPlayer.LiveTimeshift.PAUSED || hybrid.player?.playWhenReady == false
+        val behind =
+            when {
+                shift == HybridPlayer.LiveTimeshift.PAUSED -> now - hybrid.pausedAt
+                pausedNow -> hybrid.behindMs + (now - hybrid.pausedAt)
+                else -> hybrid.behindMs
+            }
+        Column(
+            modifier =
+                Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = 24.dp, start = 32.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xD90E1014))
+                    .border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+        ) {
+            Text(
+                if (pausedNow) "Paused · ${clockSpan(behind)} behind live" else "${clockSpan(behind)} behind live",
+                color = Color.White,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                if (pausedNow) "Play/Pause to carry on · Fast-forward for live" else "Fast-forward or change channel for live",
+                color = AxiomColors.TextMuted,
+                fontSize = 13.sp,
+            )
+        }
+    }
+    if (typedNumber.isNotEmpty()) {
+        Text(
+            typedNumber,
+            color = AxiomColors.OnGold,
+            fontSize = 44.sp,
+            fontWeight = FontWeight.Bold,
+            modifier =
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 80.dp, end = 32.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(AxiomColors.Gold)
+                    .padding(horizontal = 22.dp, vertical = 6.dp),
+        )
+    }
+    hint?.let {
+        Text(
+            it,
+            color = AxiomColors.Text,
+            fontSize = 16.sp,
+            modifier =
+                Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xE6141518))
+                    .padding(horizontal = 22.dp, vertical = 10.dp),
+        )
+    }
+}

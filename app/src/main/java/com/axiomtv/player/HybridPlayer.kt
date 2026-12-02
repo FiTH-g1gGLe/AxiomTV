@@ -32,6 +32,8 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import java.io.File
 import com.axiomtv.player.mpv.MpvPlayer
 import com.axiomtv.player.mpv.MpvPlayerOptions
 import kotlinx.coroutines.CoroutineScope
@@ -151,6 +153,12 @@ class HybridPlayer(
     private val listener =
         object : Player.Listener {
             override fun onPlayerError(playbackError: PlaybackException) {
+                if (timeshift != LiveTimeshift.LIVE) {
+                    // Something went wrong playing the pause buffer: just go back to live
+                    Timber.w(playbackError, "Pause buffer playback failed, back to live")
+                    scope.launch { goLive() }
+                    return
+                }
                 Timber.e(playbackError, "%s error (%s)", engine.label, playbackError.errorCodeName)
                 lastPlaybackError = playbackError
                 val active = player
@@ -186,6 +194,10 @@ class HybridPlayer(
                 Timber.i("Player state: %s", when (playbackState) { Player.STATE_IDLE -> "idle"; Player.STATE_BUFFERING -> "buffering"; Player.STATE_READY -> "ready"; else -> "ended" })
                 buffering = playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_IDLE
                 if (playbackState == Player.STATE_ENDED) ended = true
+                if (playbackState == Player.STATE_ENDED && timeshift == LiveTimeshift.BEHIND) {
+                    Timber.i("Caught up with the pause buffer, back to live")
+                    scope.launch { goLive() }
+                }
                 if (playbackState == Player.STATE_READY) {
                     timeoutJob?.cancel()
                     error = null
@@ -234,6 +246,103 @@ class HybridPlayer(
     private var lastPlayAt = 0L
     private var liveRetried = false
 
+    // ---- Pause for live TV (see TimeshiftBuffer) ----
+    enum class LiveTimeshift { LIVE, PAUSED, BEHIND }
+
+    var timeshift by mutableStateOf(LiveTimeshift.LIVE)
+        private set
+
+    /** When live TV was paused, so the screen can show how far behind live you are. */
+    var pausedAt by mutableStateOf(0L)
+        private set
+
+    /** How far behind live you are, in ms (0 when watching live). */
+    var behindMs by mutableStateOf(0L)
+        private set
+
+    private val timeshiftBuffer by lazy {
+        TimeshiftBuffer(File(context.externalCacheDir ?: context.cacheDir, "timeshift.ts"), sharedHttpClient, USER_AGENT)
+    }
+
+    /** Play/Pause on live TV. */
+    fun toggleLivePause() {
+        when (timeshift) {
+            LiveTimeshift.LIVE -> pauseLive()
+            LiveTimeshift.PAUSED -> resumeLive()
+            LiveTimeshift.BEHIND -> {
+                // Already playing from the buffer: an ordinary pause, the buffer keeps filling
+                val active = player ?: return
+                if (active.playWhenReady) {
+                    active.pause()
+                    pausedAt = System.currentTimeMillis()
+                } else {
+                    behindMs += System.currentTimeMillis() - pausedAt
+                    active.play()
+                }
+            }
+        }
+    }
+
+    private fun pauseLive() {
+        val current = request ?: return
+        if (!current.isLive || engine != Engine.EXO || errorInfo != null) return
+        val active = player ?: return
+        startJob?.cancel()
+        timeoutJob?.cancel()
+        freezeJob?.cancel()
+        // Hand the provider connection over to the buffer: one connection, like before
+        active.stop()
+        timeshiftBuffer.start(current.url, scope)
+        pausedAt = System.currentTimeMillis()
+        timeshift = LiveTimeshift.PAUSED
+        buffering = false
+        Timber.i("Live paused, buffering to the device")
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun resumeLive() {
+        val exo = player as? ExoPlayer ?: return goLive()
+        if (timeshiftBuffer.finished && timeshiftBuffer.bytesWritten == 0L) {
+            // The buffer couldn't download anything: just go back to live
+            return goLive()
+        }
+        behindMs = System.currentTimeMillis() - pausedAt
+        val source =
+            ProgressiveMediaSource
+                .Factory({ timeshiftBuffer.Source() }, extractorsFactory())
+                .createMediaSource(MediaItem.fromUri("axiom://timeshift"))
+        exo.setMediaSource(source)
+        exo.prepare()
+        exo.playWhenReady = true
+        timeshift = LiveTimeshift.BEHIND
+        Timber.i("Live resumed %d s behind", behindMs / 1000)
+    }
+
+    /** Back to what's on now (drops the pause buffer). */
+    fun goLive() {
+        val current = request ?: return
+        val wasShifted = timeshift != LiveTimeshift.LIVE
+        resetTimeshift()
+        if (!wasShifted) return
+        lastPlayAt = 0L
+        play(current)
+    }
+
+    /** Stop live TV on purpose (sleep timer): also stops the pause buffer downloading. */
+    fun stopLive() {
+        resetTimeshift()
+        freezeJob?.cancel()
+        player?.stop()
+    }
+
+    private fun resetTimeshift() {
+        if (timeshift != LiveTimeshift.LIVE) Timber.i("Pause buffer cleared")
+        timeshiftBuffer.clear()
+        timeshift = LiveTimeshift.LIVE
+        behindMs = 0L
+        pausedAt = 0L
+    }
+
     fun play(newRequest: MediaRequest) {
         // The same channel asked for again while it's still starting or playing: ignore it. Opening it twice uses two
         // connections, and on a one-screen provider account the second one never plays.
@@ -242,6 +351,7 @@ class HybridPlayer(
             Timber.i("Already starting %s, ignoring the repeat", newRequest.title)
             return
         }
+        if (timeshift != LiveTimeshift.LIVE) resetTimeshift()
         lastPlayAt = now
         liveRetried = false
         freezeRecoveries = 0
@@ -407,6 +517,7 @@ class HybridPlayer(
 
     /** AxiomTV left the screen (Home pressed, another app opened): live TV stops, which frees the provider's screen; films and series pause. */
     fun onAppHidden() {
+        if (timeshift != LiveTimeshift.LIVE) resetTimeshift()
         val active = player ?: return
         if (request?.isLive == true) {
             startJob?.cancel()
@@ -495,6 +606,7 @@ class HybridPlayer(
     }
 
     fun release() {
+        timeshiftBuffer.clear()
         freezeJob?.cancel()
         startJob?.cancel()
         timeoutJob?.cancel()
@@ -507,6 +619,7 @@ class HybridPlayer(
 
     private suspend fun start(target: Engine) {
         val current = request ?: return
+        if (timeshift != LiveTimeshift.LIVE) resetTimeshift()
         timeoutJob?.cancel()
         failureHandled = false
         hasStarted = false
@@ -649,6 +762,14 @@ class HybridPlayer(
         noticeCount++
     }
 
+    @OptIn(UnstableApi::class)
+    private fun extractorsFactory(): DefaultExtractorsFactory =
+        DefaultExtractorsFactory()
+            .setTsExtractorFlags(
+                DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
+                    DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS,
+            ).setConstantBitrateSeekingEnabled(true)
+
     private fun createExoPlayer(): ExoPlayer {
         val renderers =
             DefaultRenderersFactory(context)
@@ -658,12 +779,7 @@ class HybridPlayer(
         val httpFactory = OkHttpDataSource.Factory(sharedHttpClient).setUserAgent(USER_AGENT)
         // MPEG-TS (most IPTV live channels): start on the first decodable frame instead of waiting
         // for a full keyframe, and allow seeking in streams without an index (some IPTV films)
-        val extractors =
-            DefaultExtractorsFactory()
-                .setTsExtractorFlags(
-                    DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
-                        DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS,
-                ).setConstantBitrateSeekingEnabled(true)
+        val extractors = extractorsFactory()
         val mediaSourceFactory =
             DefaultMediaSourceFactory(DefaultDataSource.Factory(context, httpFactory), extractors)
                 // Providers drop segments now and then: retry harder before giving up

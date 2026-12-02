@@ -11,7 +11,7 @@ import kotlinx.coroutines.delay
 
 /** App-wide sleep timer: stops playback after the chosen time. */
 object SleepTimer {
-    private val OPTIONS = listOf(0, 30, 60, 90, 120)
+    private val OPTIONS = listOf(0, 15, 30, 60, 90, 120)
 
     /** Wall-clock time playback stops, or 0 when off */
     var endAt by mutableLongStateOf(0L)
@@ -20,7 +20,7 @@ object SleepTimer {
 
     val active: Boolean get() = endAt > 0
 
-    /** Off -> 30 -> 60 -> 90 -> 120 -> Off */
+    /** Off -> 15 -> 30 -> 60 -> 90 -> 120 -> Off */
     fun cycle() {
         val next = OPTIONS.getOrElse(OPTIONS.indexOf(minutes) + 1) { 0 }
         minutes = next

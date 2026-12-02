@@ -457,6 +457,18 @@ abstract class AxiomDao {
     @Query("SELECT * FROM channels WHERE accountId = :accountId ORDER BY sortOrder")
     abstract fun observeAllChannels(accountId: Long): Flow<List<ChannelEntity>>
 
+    @Query("SELECT * FROM channels WHERE accountId = :accountId AND number = :number ORDER BY sortOrder LIMIT 1")
+    abstract suspend fun channelByNumber(
+        accountId: Long,
+        number: Int,
+    ): ChannelEntity?
+
+    @Query("SELECT * FROM channels WHERE accountId = :accountId AND streamId = :streamId LIMIT 1")
+    abstract suspend fun channelById(
+        accountId: Long,
+        streamId: Long,
+    ): ChannelEntity?
+
     @Query("SELECT * FROM channels WHERE accountId = :accountId AND categoryId = :categoryId ORDER BY sortOrder")
     abstract fun observeChannels(
         accountId: Long,
