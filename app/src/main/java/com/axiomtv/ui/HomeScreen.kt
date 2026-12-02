@@ -448,6 +448,7 @@ fun PosterTile(
         modifier =
             Modifier
                 .width(132.dp)
+                .rememberFocus("poster|$title|$image")
                 .onFocusChanged {
                     focused = it.isFocused
                     if (it.isFocused && !image.isNullOrBlank()) Backdrop.image = image
@@ -524,6 +525,7 @@ fun ChannelTile(
                 .glowFocus(focused, RoundedCornerShape(14.dp))
                 .clip(RoundedCornerShape(14.dp))
                 .background(if (focused) Color(0xE623262C) else Color(0xB316181C))
+                .rememberFocus("channel|${channel.streamId}")
                 .onFocusChanged { focused = it.isFocused }
                 .combinedClickable(onClick = onClick, onLongClick = onLongClick)
                 .padding(12.dp),

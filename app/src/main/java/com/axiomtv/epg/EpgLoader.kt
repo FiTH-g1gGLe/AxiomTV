@@ -59,6 +59,8 @@ class EpgLoader
             to: Long,
             archiveChannels: Set<String> = emptySet(),
             archiveFrom: Long = from,
+            namesWanted: Set<String> = emptySet(),
+            onNameMatch: (name: String, guideId: String) -> Unit = { _, _ -> },
             onBatch: suspend (List<EpgProgramme>) -> Unit,
         ): Int =
             withContext(Dispatchers.IO) {
@@ -72,7 +74,7 @@ class EpgLoader
                 client.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) throw IllegalStateException("Guide server replied ${response.code}")
                     val raw = BufferedInputStream(response.body.byteStream(), 64 * 1024)
-                    parse(maybeGunzip(raw), wantedChannels, from, to, archiveChannels, archiveFrom, onBatch)
+                    parse(maybeGunzip(raw), wantedChannels, from, to, archiveChannels, archiveFrom, namesWanted, onNameMatch, onBatch)
                 }
             }
 
@@ -96,8 +98,14 @@ class EpgLoader
             to: Long,
             archive: Set<String>,
             archiveFrom: Long,
+            namesWanted: Set<String>,
+            onNameMatch: (name: String, guideId: String) -> Unit,
             onBatch: suspend (List<EpgProgramme>) -> Unit,
         ): Int {
+            // Channels with no guide id are matched by name to the guide's <channel> entries (which come first in the file)
+            val wanted = HashSet(wanted)
+            val nameMatched = HashMap<String, String>()
+            var guideChannelId: String? = null
             val parser = Xml.newPullParser()
             parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
             parser.setInput(input, null)
@@ -118,6 +126,20 @@ class EpgLoader
                 when (event) {
                     XmlPullParser.START_TAG -> {
                         when (parser.name) {
+                            "channel" -> guideChannelId = parser.getAttributeValue(null, "id")?.lowercase()
+
+                            "display-name" -> {
+                                val id = guideChannelId
+                                if (id != null && namesWanted.isNotEmpty()) {
+                                    val name = readText(parser)?.let { guideName(it) }
+                                    if (name != null && name in namesWanted && name !in nameMatched) {
+                                        nameMatched[name] = id
+                                        wanted += id
+                                        onNameMatch(name, id)
+                                    }
+                                }
+                            }
+
                             "programme" -> {
                                 seen++
                                 if (seen % 5000 == 0) currentCoroutineContext().ensureActive()
@@ -165,7 +187,7 @@ class EpgLoader
                 event = parser.next()
             }
             if (batch.isNotEmpty()) onBatch(batch)
-            Timber.i("Guide parsed: %d programmes seen, %d kept", seen, kept)
+            Timber.i("Guide parsed: %d programmes seen, %d kept, %d channels matched by name", seen, kept, nameMatched.size)
             return kept
         }
 
@@ -194,3 +216,19 @@ class EpgLoader
             }
         }
     }
+
+private val COUNTRY_PREFIX = Regex("""^\s*(\[[a-z]{2,3}]|\(?[a-z]{2,3}\)?\s*[:|\-])\s*""")
+private val QUALITY_WORDS = Regex("""(?<![a-z0-9])(fhd|uhd|hd|sd|4k|hevc|h\.?265|raw|backup|vip|1080p?|720p?)(?![a-z0-9])""")
+private val NOT_NAME = Regex("[^a-z0-9+]")
+
+/**
+ * A channel name boiled down for matching against the TV guide: "UK: BBC One FHD", "[UK] BBC ONE HD" and the guide's
+ * "BBC One" all become "bbcone". Keeps "+1" so timeshift channels stay separate.
+ */
+fun guideName(name: String): String =
+    name
+        .lowercase()
+        .replace(COUNTRY_PREFIX, "")
+        .replace(QUALITY_WORDS, " ")
+        .replace("&", "and")
+        .replace(NOT_NAME, "")

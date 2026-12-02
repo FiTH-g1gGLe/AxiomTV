@@ -109,6 +109,8 @@ class AxiomRepository
             val started = System.currentTimeMillis()
             val categories = xtream.liveCategories(login)
             val streams = xtream.liveStreams(login)
+            // Keep guide ids that were matched by name last time (the provider sends none for those channels)
+            val knownGuideIds = dao.channelGuideIds(account.id).associate { it.streamId to it.name }
             val categoryEntities =
                 categories.mapIndexed { index, category ->
                     CategoryEntity(account.id, category.id, category.name, index)
@@ -122,7 +124,7 @@ class AxiomRepository
                         name = stream.name,
                         logo = stream.icon,
                         categoryId = stream.categoryId,
-                        epgChannelId = stream.epgChannelId,
+                        epgChannelId = stream.epgChannelId ?: knownGuideIds[stream.streamId],
                         hasArchive = stream.hasArchive,
                         sortOrder = index,
                     )
@@ -184,10 +186,13 @@ class AxiomRepository
             val account = dao.getAccount() ?: return 0
             val url = account.epgUrl ?: xtream.epgUrl(account.toLogin())
             val wanted = dao.epgChannelIds(account.id).map { it.lowercase() }.toHashSet()
-            if (wanted.isEmpty()) {
-                Timber.w("No channels have guide ids, skipping guide")
+            // Channels without a guide id from the provider: matched to the guide by their name instead
+            val byName = dao.channelsWithoutGuide(account.id).groupBy({ com.axiomtv.epg.guideName(it.name) }, { it.streamId }).filterKeys { it.length >= 2 }
+            if (wanted.isEmpty() && byName.isEmpty()) {
+                Timber.w("No channels to load a guide for")
                 return 0
             }
+            val nameMatches = HashMap<String, String>()
             val now = System.currentTimeMillis()
             val started = now
             Timber.i("Loading guide (%s) for %d channels", if (account.epgUrl != null) "custom link" else "provider", wanted.size)
@@ -203,6 +208,8 @@ class AxiomRepository
                     now + 48 * HOUR_MS,
                     archiveChannels = archive,
                     archiveFrom = now - ARCHIVE_MS,
+                    namesWanted = byName.keys,
+                    onNameMatch = { name, guideId -> nameMatches[name] = guideId },
                 ) { batch ->
                     dao.insertProgrammes(
                         batch.map {
@@ -225,6 +232,9 @@ class AxiomRepository
                 return 0
             }
             dao.swapProgrammes(account.id, staging)
+            // Save the name matches on the channels, so the guide shows for them
+            for ((name, guideId) in nameMatches) byName[name]?.let { dao.setGuideId(account.id, it, guideId) }
+            if (nameMatches.isNotEmpty()) Timber.i("Matched %d channel names to the guide", nameMatches.size)
             dao.getAccount()?.let { dao.updateAccount(it.copy(lastEpgSync = System.currentTimeMillis())) }
             Timber.i("Guide stored: %d programmes in %d ms", count, System.currentTimeMillis() - started)
             return count

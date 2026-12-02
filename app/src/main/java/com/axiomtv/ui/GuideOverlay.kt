@@ -134,7 +134,7 @@ private fun isOk(key: Key) = key == Key.DirectionCenter || key == Key.Enter || k
  *
  * Remote: Up/Down rows, Left/Right programmes. Left on what's on now opens the channel groups;
  * Left again opens the main menu (Home, Search, Movies, Series, Settings). Right or Back closes.
- * OK plays the channel (OK again = full screen). Hold OK to favourite. Back = full screen.
+ * OK plays the channel (OK again = full screen). Hold OK to favourite. Back = full screen. Hold Up/Down to scroll fast, hold Left = back to now, 0 = top.
  * Touch: tap a row to play, tap the playing one for full screen, hold for favourite, ☰ for menu.
  */
 @Composable
@@ -237,6 +237,25 @@ fun GuideOverlay(
         if (channels.isEmpty()) return
         focusedRow = (focusedRow + step).coerceIn(0, channels.lastIndex)
         ensureRowVisible(focusedRow)
+    }
+
+    // Quick jumps: back to what's on now, and to the top of the list
+    fun jumpToNow() {
+        focusedTime = now
+        windowStart = floorHalfHour(now)
+    }
+
+    fun jumpToTop() {
+        if (channels.isEmpty()) return
+        focusedRow = 0
+        scope.launch { listState.scrollToItem(0) }
+    }
+
+    // Holding Up/Down speeds up the longer it's held
+    fun heldStep(repeat: Int): Int = when {
+        repeat < 6 -> 1
+        repeat < 20 -> 3
+        else -> 6
     }
 
     fun keepTimeVisible(time: Long) {
@@ -545,13 +564,22 @@ fun GuideOverlay(
                                 return@onPreviewKeyEvent true
                             }
                             if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            val repeat = event.nativeKeyEvent.repeatCount
                             when (event.key) {
-                                Key.DirectionUp -> moveRow(-1)
-                                Key.DirectionDown -> moveRow(1)
+                                Key.DirectionUp -> moveRow(-heldStep(repeat))
+                                Key.DirectionDown -> moveRow(heldStep(repeat))
+                                // Holding Left jumps straight back to what's on now (instead of opening groups)
+                                Key.DirectionLeft ->
+                                    if (repeat >= 3) {
+                                        if (focusedTime > now + HALF_HOUR / 2 || focusedTime < now - HALF_HOUR / 2) jumpToNow()
+                                    } else if (repeat == 0) {
+                                        moveLeft()
+                                    }
+                                Key.MediaRewind, Key.MoveHome, Key.MediaPrevious -> jumpToNow()
+                                Key.Zero, Key.NumPad0, Key.MoveEnd -> jumpToTop()
                                 Key.ChannelUp, Key.PageUp -> moveRow(-8)
                                 Key.ChannelDown, Key.PageDown -> moveRow(8)
                                 Key.DirectionRight -> moveRight()
-                                Key.DirectionLeft -> moveLeft()
                                 Key.Menu -> openMain()
                                 else -> return@onPreviewKeyEvent false
                             }

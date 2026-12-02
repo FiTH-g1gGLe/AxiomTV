@@ -398,6 +398,21 @@ abstract class AxiomDao {
     @Query("SELECT DISTINCT epgChannelId FROM channels WHERE accountId = :accountId AND epgChannelId IS NOT NULL")
     abstract suspend fun epgChannelIds(accountId: Long): List<String>
 
+    /** Channels the provider gave no guide id: matched to the guide by name. */
+    @Query("SELECT streamId, name FROM channels WHERE accountId = :accountId AND epgChannelId IS NULL")
+    abstract suspend fun channelsWithoutGuide(accountId: Long): List<ChannelName>
+
+    /** Guide ids already on channels, so ones matched by name survive a channel refresh. */
+    @Query("SELECT streamId, epgChannelId AS name FROM channels WHERE accountId = :accountId AND epgChannelId IS NOT NULL")
+    abstract suspend fun channelGuideIds(accountId: Long): List<ChannelName>
+
+    @Query("UPDATE channels SET epgChannelId = :epgChannelId WHERE accountId = :accountId AND streamId IN (:streamIds)")
+    abstract suspend fun setGuideId(
+        accountId: Long,
+        streamIds: List<Long>,
+        epgChannelId: String,
+    )
+
     @Query(
         "SELECT DISTINCT epgChannelId FROM channels WHERE accountId = :accountId AND hasArchive = 1 AND epgChannelId IS NOT NULL",
     )
@@ -598,3 +613,9 @@ object AxiomDatabaseModule {
     @Provides
     fun provideAxiomDao(database: AxiomDatabase): AxiomDao = database.dao()
 }
+
+/** A channel's stream id with a name (or guide id). */
+data class ChannelName(
+    val streamId: Long,
+    val name: String,
+)

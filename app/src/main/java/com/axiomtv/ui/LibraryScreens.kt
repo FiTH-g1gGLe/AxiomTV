@@ -382,7 +382,8 @@ private fun PosterCard(
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
-                }.onFocusChanged {
+                }.rememberFocus("item|${item.key}")
+                .onFocusChanged {
                     focused = it.isFocused
                     if (it.isFocused) onFocused()
                 }.clickable(onClick = onClick),
@@ -511,6 +512,7 @@ private fun WideCard(
                 .clip(RoundedCornerShape(12.dp))
                 .background(AxiomColors.Panel)
                 .glowFocus(focused, RoundedCornerShape(12.dp))
+                .rememberFocus("item|${item.key}")
                 .onFocusChanged {
                     focused = it.isFocused
                     if (it.isFocused) onFocused()
@@ -571,6 +573,7 @@ private fun ListCard(
                 .clip(RoundedCornerShape(12.dp))
                 .background(if (focused) Color(0xFF23262C) else AxiomColors.Panel)
                 .then(if (focused) Modifier.border(2.dp, AxiomColors.Gold, RoundedCornerShape(12.dp)) else Modifier)
+                .rememberFocus("item|${item.key}")
                 .onFocusChanged {
                     focused = it.isFocused
                     if (it.isFocused) onFocused()

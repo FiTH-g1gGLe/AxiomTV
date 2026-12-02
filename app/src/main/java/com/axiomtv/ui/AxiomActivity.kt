@@ -1,5 +1,10 @@
 package com.axiomtv.ui
 
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.Key
 import androidx.compose.runtime.produceState
 import android.app.Activity
 import android.os.Bundle
@@ -247,6 +252,9 @@ private fun AppShell(
         }
     }
 
+    val focusMemories = remember { mutableMapOf<Section, FocusMemory>() }
+    val screenStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+
     Box(modifier = Modifier.fillMaxSize()) {
     when (val top = stack.lastOrNull()) {
         null -> {
@@ -260,13 +268,29 @@ private fun AppShell(
                     )
                 Section.HOME, Section.SEARCH, Section.MOVIES, Section.SERIES, Section.SETTINGS, Section.CATCHUP -> {
                     AmbientBackdrop()
+                    // Each screen remembers its highlighted tile and scroll position while a film, series or player is open
+                    val memory = focusMemories.getOrPut(section) { FocusMemory() }
+                    LaunchedEffect(section) {
+                        kotlinx.coroutines.delay(150)
+                        memory.restore()
+                    }
                     Row(modifier = Modifier.fillMaxSize()) {
-                        NavRail(
-                            current = section,
-                            onSelect = { section = it },
-                            onRefresh = { library.sync() },
-                            refreshing = library.syncing,
-                        )
+                        Box(
+                            modifier =
+                                Modifier.onPreviewKeyEvent { event ->
+                                    // Right from the side menu goes back to the tile you were on, not the nearest one
+                                    event.type == KeyEventType.KeyDown && event.key == Key.DirectionRight && memory.restore()
+                                },
+                        ) {
+                            NavRail(
+                                current = section,
+                                onSelect = { section = it },
+                                onRefresh = { library.sync() },
+                                refreshing = library.syncing,
+                            )
+                        }
+                        androidx.compose.runtime.CompositionLocalProvider(LocalFocusMemory provides memory) {
+                        screenStates.SaveableStateProvider(section.name) {
                         Box(modifier = Modifier.weight(1f)) {
                             when (section) {
                                 Section.MOVIES -> MoviesSection(library, viewModel.settings) { stack.add(Screen.MovieDetail(it)) }
@@ -336,6 +360,8 @@ private fun AppShell(
                                         },
                                     )
                             }
+                        }
+                        }
                         }
                     }
                 }

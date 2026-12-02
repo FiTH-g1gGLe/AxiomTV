@@ -1,5 +1,7 @@
 package com.axiomtv.ui
 
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
@@ -185,4 +187,27 @@ fun Modifier.glowFocus(
         this
             .shadow(elevation = 22.dp, shape = shape, ambientColor = AxiomColors.Gold, spotColor = AxiomColors.Gold)
             .border(3.dp, AxiomColors.Gold, shape)
+    }
+
+/**
+ * Remembers which tile was last highlighted on a screen (Home, Movies, Series, Search), so coming back from a film,
+ * series or player, or pressing Right from the side menu, puts the highlight back where it was.
+ */
+class FocusMemory {
+    var key by androidx.compose.runtime.mutableStateOf<String?>(null)
+    val requester = androidx.compose.ui.focus.FocusRequester()
+
+    /** Puts the highlight back on the remembered tile; false if there isn't one on screen. */
+    fun restore(): Boolean = key != null && runCatching { requester.requestFocus() }.isSuccess
+}
+
+val LocalFocusMemory = androidx.compose.runtime.staticCompositionLocalOf<FocusMemory?> { null }
+
+/** Put this before a tile's click/focus modifiers: remembers it when highlighted and lets it be highlighted again. */
+fun Modifier.rememberFocus(key: Any): Modifier =
+    composed {
+        val memory = LocalFocusMemory.current ?: return@composed Modifier
+        val id = key.toString()
+        (if (memory.key == id) Modifier.focusRequester(memory.requester) else Modifier)
+            .onFocusChanged { if (it.isFocused) memory.key = id }
     }
