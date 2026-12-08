@@ -128,6 +128,10 @@ class HybridPlayer(
     private var timeoutJob: Job? = null
     private var failureHandled = false
 
+    /** mpv only ran out of time on this film (it didn't actually fail), so it's worth one more, longer go. */
+    private var mpvTimedOut = false
+    private var mpvSecondChance = false
+
     /** Playback reached READY at least once for the current attempt (so a later error is a drop, not a bad stream). */
     private var hasStarted = false
 
@@ -360,6 +364,8 @@ class HybridPlayer(
             scope.launch {
                 request = newRequest
                 triedEngines.clear()
+                mpvTimedOut = false
+                mpvSecondChance = false
                 reconnects = 0
                 // Live TV always plays on ExoPlayer: mpv doesn't cope with live streams on TV boxes
                 val remembered = if (newRequest.isLive) null else memory.get(newRequest.key)
@@ -405,6 +411,8 @@ class HybridPlayer(
                 }
             }
             triedEngines.clear()
+                mpvTimedOut = false
+                mpvSecondChance = false
             val target =
                 when (newChoice) {
                     EngineChoice.EXO -> Engine.EXO
@@ -674,7 +682,14 @@ class HybridPlayer(
     ) {
         timeoutJob?.cancel()
         // Live has no other player to switch to, and one-screen providers can take a few seconds to free the last channel
-        val limit = if (request?.isLive == true) LIVE_START_LIMIT_MS else memory.settings.switchDelaySeconds.coerceAtLeast(2) * 1000L
+        val limit =
+            when {
+                request?.isLive == true -> LIVE_START_LIMIT_MS
+                // Films and episodes on mpv: big files on slow providers can take a while to open, give it time
+                target == Engine.MPV && mpvSecondChance -> MPV_SECOND_CHANCE_MS
+                target == Engine.MPV -> maxOf(memory.settings.switchDelaySeconds * 1000L, MPV_START_LIMIT_MS)
+                else -> memory.settings.switchDelaySeconds.coerceAtLeast(2) * 1000L
+            }
         timeoutJob =
             scope.launch {
                 delay(limit)
@@ -689,6 +704,7 @@ class HybridPlayer(
                         delay(2500)
                         if (request === current) start(target)
                     } else {
+                        if (target == Engine.MPV) mpvTimedOut = true
                         fail("took too long to start")
                     }
                 }
@@ -737,6 +753,15 @@ class HybridPlayer(
             // mpv can decode it in software. Only for this play; live TV still starts on ExoPlayer next time.
             Timber.w("Live format not supported on ExoPlayer, trying mpv: %s", reason)
             showNotice("Switched to ${Engine.MPV.label} - this channel's video format needs it")
+            scope.launch { start(Engine.MPV) }
+        } else if (!current.isLive && engine == Engine.EXO && mpvTimedOut && !mpvSecondChance) {
+            // ExoPlayer can't play this one (e.g. HEVC/AV1 10-bit the chip can't decode) and mpv only ran out of
+            // time rather than failing: give mpv one longer go before showing an error
+            mpvSecondChance = true
+            Timber.w("ExoPlayer failed (%s), giving mpv a longer second go", reason)
+            showNotice("Still opening - giving ${Engine.MPV.label} longer")
+            val position = resumePoint()
+            if (position > 0) request = current.copy(startPositionMs = position)
             scope.launch { start(Engine.MPV) }
         } else {
             val info = AxiomErrors.forPlayback(context, lastPlaybackError, reason, current.isLive)
@@ -885,3 +910,5 @@ data class TrackOption(
 
 /** How long a live channel gets to start before AxiomTV retries (once) and then shows an error. */
 private const val LIVE_START_LIMIT_MS = 12_000L
+private const val MPV_START_LIMIT_MS = 10_000L
+private const val MPV_SECOND_CHANCE_MS = 25_000L
