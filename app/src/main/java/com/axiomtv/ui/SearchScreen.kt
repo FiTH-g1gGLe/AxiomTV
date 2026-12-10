@@ -34,7 +34,7 @@ import com.axiomtv.library.LibraryViewModel
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.rounded.Mic
 
-/** One search box across channels, films and series. */
+/** One search box across channels, films and series, with voice search. */
 @Composable
 fun SearchScreen(
     library: LibraryViewModel,
