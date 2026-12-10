@@ -1,5 +1,8 @@
 package com.axiomtv.ui
 
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.key
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.shadow
@@ -258,3 +261,42 @@ fun Modifier.returnFocusWhenClosed(open: Boolean): Modifier =
         }
         Modifier.focusRequester(requester)
     }
+
+/**
+ * For menus opened by holding OK: the remote keeps sending OK while it's held and then a release, which would
+ * press whatever button the menu opens on. This swallows OK until that release has happened.
+ */
+fun Modifier.ignoreHeldOk(): Modifier =
+    composed {
+        var armed by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+        Modifier.onPreviewKeyEvent { event: androidx.compose.ui.input.key.KeyEvent ->
+            val ok =
+                event.key == androidx.compose.ui.input.key.Key.DirectionCenter ||
+                    event.key == androidx.compose.ui.input.key.Key.Enter ||
+                    event.key == androidx.compose.ui.input.key.Key.NumPadEnter
+            when {
+                armed -> false
+                ok -> {
+                    if (event.type == androidx.compose.ui.input.key.KeyEventType.KeyUp) armed = true
+                    true
+                }
+                else -> {
+                    // Any other button means the hold is over
+                    armed = true
+                    false
+                }
+            }
+        }
+    }
+
+/** Starts the in-app update, or explains how to update another way if this device won't allow it. */
+fun startAppUpdate(
+    context: android.content.Context,
+    viewModel: AxiomViewModel,
+) {
+    if (!viewModel.installUpdate()) {
+        android.widget.Toast
+            .makeText(context, "Couldn't update here. In the Downloader app, type get.axiomtv.co.uk", android.widget.Toast.LENGTH_LONG)
+            .show()
+    }
+}

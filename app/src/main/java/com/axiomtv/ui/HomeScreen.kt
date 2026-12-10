@@ -623,7 +623,8 @@ private fun RemoveDialog(
         containerColor = AxiomColors.Panel,
         title = { Text(title, color = AxiomColors.Text, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 2) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            // Opened by holding OK: don't let that same hold press "Remove" when you let go
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.ignoreHeldOk()) {
                 Text(message, color = AxiomColors.TextMuted, fontSize = 15.sp)
                 actions.forEachIndexed { index, (label, action) ->
                     AxiomPillButton(

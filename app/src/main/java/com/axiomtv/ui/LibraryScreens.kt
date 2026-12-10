@@ -1,6 +1,7 @@
 package com.axiomtv.ui
 
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material.icons.automirrored.rounded.ViewList
@@ -95,6 +96,8 @@ fun NavRail(
     onSelect: (Section) -> Unit,
     onRefresh: () -> Unit = {},
     refreshing: Boolean = false,
+    updateAvailable: Boolean = false,
+    onUpdate: () -> Unit = {},
 ) {
     // Navy frosted-glass bar: the artwork behind tints it. Icons only; the label shows under the current or focused item.
     BoxWithConstraints(
@@ -107,7 +110,7 @@ fun NavRail(
                     drawRect(Color(0x14FFFFFF), topLeft = androidx.compose.ui.geometry.Offset(size.width - 1.dp.toPx(), 0f), size = androidx.compose.ui.geometry.Size(1.dp.toPx(), size.height))
                 },
     ) {
-        val compact = maxHeight < 460.dp
+        val compact = railIsCompact(maxHeight)
         val viewport = maxHeight
         // Moving Left into the menu always lands on the page you're on, not whichever icon happens to be nearest
         val requesters = androidx.compose.runtime.remember { Section.entries.associateWith { androidx.compose.ui.focus.FocusRequester() } }
@@ -154,10 +157,14 @@ fun NavRail(
             ) {
                 RailItem(Icons.Rounded.History, "Catch-up", current == Section.CATCHUP, compact, item(Section.CATCHUP).onFocusChanged { if (current == Section.CATCHUP) currentHasFocus = it.isFocused }) { onSelect(Section.CATCHUP) }
                 RailItem(Icons.Filled.Settings, "Settings", current == Section.SETTINGS, compact, item(Section.SETTINGS).onFocusChanged { if (current == Section.SETTINGS) currentHasFocus = it.isFocused }) { onSelect(Section.SETTINGS) }
+                if (updateAvailable) RailItem(Icons.Rounded.SystemUpdate, "Update", selected = true, compact = compact, onClick = onUpdate)
             }
         }
     }
 }
+
+/** One rule for both menu bars (main screens and the TV guide), so they always look the same. */
+fun railIsCompact(height: androidx.compose.ui.unit.Dp) = height < 500.dp
 
 /** Navy glass of the left menu bar (shared with the TV guide's menu). */
 val RailBackground =

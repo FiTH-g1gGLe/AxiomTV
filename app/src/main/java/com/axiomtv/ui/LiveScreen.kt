@@ -539,6 +539,8 @@ fun LiveScreen(
                 onOpenCatchup = { onNavigate(Section.CATCHUP) },
                 onOpenSearch = { onNavigate(Section.SEARCH) },
                 onPreviewBounds = { previewRect = it },
+                updateAvailable = viewModel.availableUpdate != null && viewModel.updateProgress == null,
+                onUpdate = { startAppUpdate(context, viewModel) },
             )
         }
 

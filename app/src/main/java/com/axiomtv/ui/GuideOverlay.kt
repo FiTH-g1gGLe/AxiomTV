@@ -7,6 +7,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.SystemUpdate
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -163,7 +164,11 @@ fun GuideOverlay(
     onPreviewBounds: (Rect?) -> Unit,
     playingGroup: String? = null,
     onReturnToPlaying: () -> Unit = {},
+    updateAvailable: Boolean = false,
+    onUpdate: () -> Unit = {},
 ) {
+    // Same items as the main menu bar, plus Update when there's one
+    val mainCount = MAIN_MENU.size + if (updateAvailable) 1 else 0
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.UK) }
@@ -347,6 +352,7 @@ fun GuideOverlay(
             4 -> onOpenSeries()
             5 -> onOpenCatchup()
             6 -> onOpenSettings()
+            7 -> onUpdate()
         }
     }
 
@@ -533,8 +539,8 @@ fun GuideOverlay(
                         MenuLevel.MAIN -> {
                             if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent isOk(event.key)
                             when {
-                                event.key == Key.DirectionUp -> mainSelection = (mainSelection - 1 + MAIN_MENU.size) % MAIN_MENU.size
-                                event.key == Key.DirectionDown -> mainSelection = (mainSelection + 1) % MAIN_MENU.size
+                                event.key == Key.DirectionUp -> mainSelection = (mainSelection - 1 + mainCount) % mainCount
+                                event.key == Key.DirectionDown -> mainSelection = (mainSelection + 1) % mainCount
                                 isOk(event.key) -> runMain(mainSelection)
                                 event.key == Key.DirectionRight -> menu = MenuLevel.GROUPS
                                 event.key == Key.Menu -> menu = MenuLevel.NONE
@@ -869,7 +875,7 @@ fun GuideOverlay(
             )
             Row(modifier = Modifier.fillMaxHeight()) {
                 if (menu == MenuLevel.MAIN) {
-                    GuideRail(selection = mainSelection, onPick = { runMain(it) })
+                    GuideRail(selection = mainSelection.coerceAtMost(mainCount - 1), onPick = { runMain(it) }, updateAvailable = updateAvailable)
                 }
                 MenuColumn(
                     title = "CHANNEL GROUPS",
@@ -1230,6 +1236,7 @@ fun GuideSourceDialog(
 private fun GuideRail(
     selection: Int,
     onPick: (Int) -> Unit,
+    updateAvailable: Boolean = false,
 ) {
     // Same sizing rules as the main menu bar: shrinks on short screens (phones) and scrolls if it still doesn't fit
     BoxWithConstraints(
@@ -1240,11 +1247,11 @@ private fun GuideRail(
                 .background(Color(0xFF0A0D16)) // solid base so the guide doesn't show through
                 .background(RailBackground),
     ) {
-        val compact = maxHeight < 560.dp
+        val compact = railIsCompact(maxHeight)
         val viewport = maxHeight
         val scroll = rememberScrollState()
         LaunchedEffect(selection, scroll.maxValue) {
-            if (scroll.maxValue > 0) scroll.animateScrollTo(scroll.maxValue * selection / (MAIN_MENU.size - 1))
+            if (scroll.maxValue > 0) scroll.animateScrollTo(scroll.maxValue * selection / MAIN_MENU.size.coerceAtLeast(1))
         }
         Column(
             modifier =
@@ -1276,6 +1283,11 @@ private fun GuideRail(
                 for (index in 5..6) {
                     Box(Modifier.combinedClickable(onClick = { onPick(index) })) {
                         RailItemContent(MAIN_MENU_ICONS[index]!!, MAIN_MENU[index], selected = false, highlighted = index == selection, compact = compact)
+                    }
+                }
+                if (updateAvailable) {
+                    Box(Modifier.combinedClickable(onClick = { onPick(7) })) {
+                        RailItemContent(Icons.Rounded.SystemUpdate, "Update", selected = true, highlighted = selection == 7, compact = compact)
                     }
                 }
             }

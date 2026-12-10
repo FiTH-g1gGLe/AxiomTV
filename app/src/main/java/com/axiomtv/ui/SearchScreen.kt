@@ -31,6 +31,8 @@ import com.axiomtv.data.ChannelEntity
 import com.axiomtv.data.MovieEntity
 import com.axiomtv.data.SeriesEntity
 import com.axiomtv.library.LibraryViewModel
+import kotlinx.coroutines.launch
+import androidx.compose.material.icons.rounded.Mic
 
 /** One search box across channels, films and series. */
 @Composable
@@ -47,6 +49,48 @@ fun SearchScreen(
     // First visit: straight into the search box. Coming back from a film or series: back on the result you picked
     // (not the search box, which would pop the keyboard up again)
     LaunchedEffect(Unit) { if (memory?.key == null || query.isBlank()) runCatching { focus.requestFocus() } }
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+
+    // Search pressed on the on-screen keyboard: close it and go down to the results
+    fun showResults() {
+        keyboard?.hide()
+        scope.launch {
+            kotlinx.coroutines.delay(150)
+            if (!focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Down)) focusManager.clearFocus()
+        }
+    }
+
+    // Voice search: the device's own "speak now" screen (Google on Android TV / phones)
+    val voice =
+        androidx.activity.compose.rememberLauncherForActivityResult(
+            androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+        ) { result ->
+            val spoken =
+                result.data
+                    ?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)
+                    ?.firstOrNull()
+            if (!spoken.isNullOrBlank()) {
+                library.searchQuery.value = spoken
+                showResults()
+            }
+        }
+
+    fun startVoice() {
+        val intent =
+            android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Say a channel, film or series")
+        try {
+            voice.launch(intent)
+        } catch (e: android.content.ActivityNotFoundException) {
+            android.widget.Toast
+                .makeText(context, "Voice search isn't available on this device", android.widget.Toast.LENGTH_SHORT)
+                .show()
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -55,12 +99,18 @@ fun SearchScreen(
         item(key = "box") {
             Column(modifier = Modifier.padding(horizontal = 40.dp)) {
                 Text("Search", color = AxiomColors.Text, fontSize = 32.sp, fontWeight = FontWeight.ExtraBold)
+                androidx.compose.foundation.layout.Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(top = 12.dp),
+                ) {
                 OutlinedTextField(
                     value = query,
                     onValueChange = { library.searchQuery.value = it },
                     placeholder = { Text("Channels, films and series") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { showResults() }, onDone = { showResults() }),
                     colors =
                         OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = AxiomColors.Gold,
@@ -69,11 +119,13 @@ fun SearchScreen(
                         ),
                     modifier =
                         Modifier
-                            .padding(top = 12.dp)
                             .widthIn(max = 640.dp)
+                            .weight(1f, fill = false)
                             .fillMaxWidth()
                             .focusRequester(focus),
                 )
+                AxiomPillButton("Voice", onClick = { startVoice() }, icon = androidx.compose.material.icons.Icons.Rounded.Mic)
+                }
             }
         }
 

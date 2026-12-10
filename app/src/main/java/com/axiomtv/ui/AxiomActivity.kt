@@ -30,6 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.draw.clip
@@ -253,6 +254,11 @@ private fun AppShell(
     }
 
     val focusMemories = remember { mutableMapOf<Section, FocusMemory>() }
+    // When the update card's buttons go (Later, or the download starts), put the highlight back where you were
+    LaunchedEffect(viewModel.availableUpdate == null, viewModel.updateProgress == null) {
+        kotlinx.coroutines.delay(120)
+        if (stack.isEmpty()) focusMemories[section]?.restoreOrFallback()
+    }
     val screenStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -287,6 +293,8 @@ private fun AppShell(
                                 onSelect = { section = it },
                                 onRefresh = { library.sync() },
                                 refreshing = library.syncing,
+                                updateAvailable = viewModel.availableUpdate != null && viewModel.updateProgress == null,
+                                onUpdate = { startAppUpdate(context, viewModel) },
                             )
                         }
                         androidx.compose.runtime.CompositionLocalProvider(LocalFocusMemory provides memory) {
@@ -501,7 +509,7 @@ private fun AppShell(
         }
     }
 
-    UpdatePrompt(viewModel, Modifier.align(Alignment.BottomEnd))
+    UpdatePrompt(viewModel, Modifier.align(Alignment.BottomEnd), takeFocus = stack.isEmpty() && section != Section.LIVE)
     }
 }
 
@@ -509,21 +517,17 @@ private fun AppShell(
 private fun UpdatePrompt(
     viewModel: AxiomViewModel,
     modifier: Modifier = Modifier,
+    takeFocus: Boolean = false,
 ) {
     val context = LocalContext.current
     viewModel.availableUpdate?.let { release ->
         UpdateCard(
             version = release.version.toString(),
             progress = viewModel.updateProgress,
-            onInstall = {
-                if (!viewModel.installUpdate()) {
-                    Toast
-                        .makeText(context, "Couldn't update here. In the Downloader app, type get.axiomtv.co.uk", Toast.LENGTH_LONG)
-                        .show()
-                }
-            },
+            onInstall = { startAppUpdate(context, viewModel) },
             onLater = { viewModel.dismissUpdate() },
             modifier = modifier,
+            takeFocus = takeFocus,
         )
     }
 }
@@ -627,7 +631,17 @@ private fun UpdateCard(
     onInstall: () -> Unit,
     onLater: () -> Unit,
     modifier: Modifier = Modifier,
+    takeFocus: Boolean = false,
 ) {
+    // The card sits in a corner the remote can't reach by moving around, so Install takes the highlight once
+    // (only on menu screens: never over live TV or a film). The side menu also has an Update button.
+    val install = androidx.compose.runtime.remember { androidx.compose.ui.focus.FocusRequester() }
+    androidx.compose.runtime.LaunchedEffect(version, takeFocus) {
+        if (takeFocus) {
+            kotlinx.coroutines.delay(400)
+            runCatching { install.requestFocus() }
+        }
+    }
     androidx.compose.foundation.layout.Column(
         modifier =
             modifier
@@ -643,7 +657,7 @@ private fun UpdateCard(
             androidx.compose.material3.Text(progress, color = AxiomColors.TextMuted, fontSize = 14.sp)
         } else {
             Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
-                DetailButton("Install", primary = true, onClick = onInstall)
+                DetailButton("Install", primary = true, modifier = Modifier.focusRequester(install), onClick = onInstall)
                 DetailButton("Later", onClick = onLater)
             }
         }
