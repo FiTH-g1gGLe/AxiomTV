@@ -43,7 +43,10 @@ fun SearchScreen(
     val query by library.searchQuery.collectAsState()
     val results by library.searchResults.collectAsState()
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    val memory = LocalFocusMemory.current
+    // First visit: straight into the search box. Coming back from a film or series: back on the result you picked
+    // (not the search box, which would pop the keyboard up again)
+    LaunchedEffect(Unit) { if (memory?.key == null || query.isBlank()) runCatching { focus.requestFocus() } }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),

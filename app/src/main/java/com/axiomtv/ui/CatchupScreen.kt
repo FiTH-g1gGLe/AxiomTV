@@ -39,6 +39,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import kotlinx.coroutines.delay
+import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -98,8 +102,19 @@ fun CatchupScreen(
     val channels by viewModel.archiveChannels.collectAsState()
     val now = remember { System.currentTimeMillis() }
     val days = remember(now) { catchupDays(now) }
-    var channelIndex by remember { mutableIntStateOf(0) }
-    var dayIndex by remember { mutableIntStateOf(0) }
+    // Kept while a programme plays, so Back returns to the same channel and day
+    var channelIndex by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
+    var dayIndex by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
+    // Moving Left/Up from the programmes lands on the selected channel/day, not whichever is nearest (which used to
+    // switch channel or day by accident)
+    val selectedChannel = remember { FocusRequester() }
+    val selectedDay = remember { FocusRequester() }
+    val memory = LocalFocusMemory.current
+    LaunchedEffect(channels.isNotEmpty()) {
+        if (channels.isEmpty()) return@LaunchedEffect
+        delay(200)
+        if (memory?.restore() != true) runCatching { selectedChannel.requestFocus() }
+    }
     val channel = channels.getOrNull(channelIndex)
     val day = days[dayIndex.coerceIn(days.indices)]
 
@@ -132,11 +147,15 @@ fun CatchupScreen(
             if (channels.isNotEmpty()) {
                 // Scrolls sideways when the days don't all fit (phones)
                 androidx.compose.foundation.lazy.LazyRow(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).focusRestorer(selectedDay),
                     contentPadding = PaddingValues(vertical = 4.dp),
                 ) {
                     itemsIndexed(days) { index, d ->
-                        DayTab(d, selected = index == dayIndex) { dayIndex = index }
+                        DayTab(
+                            d,
+                            selected = index == dayIndex,
+                            modifier = if (index == dayIndex) Modifier.focusRequester(selectedDay) else Modifier,
+                        ) { dayIndex = index }
                     }
                 }
             }
@@ -155,9 +174,20 @@ fun CatchupScreen(
         Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             // Channels (narrow)
             GlassColumn(Modifier.width(250.dp)) {
-                LazyColumn(contentPadding = PaddingValues(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                LazyColumn(
+                    modifier = Modifier.focusRestorer(selectedChannel),
+                    contentPadding = PaddingValues(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     itemsIndexed(channels, key = { _, it -> it.streamId }) { index, ch ->
-                        CatchupRow(selected = index == channelIndex, onFocus = { channelIndex = index }, onClick = { channelIndex = index }) {
+                        CatchupRow(
+                            selected = index == channelIndex,
+                            onFocus = { channelIndex = index },
+                            onClick = { channelIndex = index },
+                            modifier =
+                                (if (index == channelIndex) Modifier.focusRequester(selectedChannel) else Modifier)
+                                    .rememberFocus("catchup|channel|${ch.streamId}"),
+                        ) {
                             ChannelLogo(ch, 34)
                             Text(
                                 ch.name,
@@ -174,6 +204,7 @@ fun CatchupScreen(
 
             // Programmes (wide)
             val listState = rememberLazyListState()
+            var scrolledFor by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
             GlassColumn(Modifier.weight(1f)) {
                 Column {
                     Row(
@@ -196,14 +227,24 @@ fun CatchupScreen(
                                 modifier = Modifier.padding(18.dp),
                             )
                         else -> {
-                            LaunchedEffect(channel?.streamId, day.start) { listState.scrollToItem(0) }
+                            // Back to the top only when you pick another channel or day (not when coming back from playing)
+                            LaunchedEffect(channel?.streamId, day.start) {
+                                val key = "${channel?.streamId}|${day.start}"
+                                if (key != scrolledFor) {
+                                    if (scrolledFor.isNotEmpty()) listState.scrollToItem(0)
+                                    scrolledFor = key
+                                }
+                            }
                             LazyColumn(
                                 state = listState,
+                                modifier = Modifier.focusRestorer(),
                                 contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 14.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 items(list, key = { it.id }) { programme ->
-                                    ProgrammeCard(programme, now) { channel?.let { onPlay(it, programme) } }
+                                    ProgrammeCard(programme, now, Modifier.rememberFocus("catchup|programme|${programme.id}")) {
+                                        channel?.let { onPlay(it, programme) }
+                                    }
                                 }
                             }
                         }
@@ -219,12 +260,13 @@ fun CatchupScreen(
 private fun DayTab(
     day: CatchupDay,
     selected: Boolean,
+    modifier: Modifier = Modifier,
     onSelect: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
     Row(
         modifier =
-            Modifier
+            modifier
                 .padding(end = 8.dp)
                 .clip(RoundedCornerShape(50))
                 .background(
@@ -269,12 +311,13 @@ private fun CatchupRow(
     selected: Boolean,
     onFocus: () -> Unit,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
     Row(
         modifier =
-            Modifier
+            modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
                 .background(
@@ -301,13 +344,14 @@ private fun CatchupRow(
 private fun ProgrammeCard(
     programme: ProgrammeEntity,
     now: Long,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
     val onNow = programme.stop > now
     Row(
         modifier =
-            Modifier
+            modifier
                 .fillMaxWidth()
                 .glowFocus(focused, RoundedCornerShape(14.dp))
                 .clip(RoundedCornerShape(14.dp))

@@ -40,6 +40,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -53,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -72,6 +74,7 @@ import com.axiomtv.data.WatchProgressEntity
 import com.axiomtv.library.LibraryViewModel
 import com.axiomtv.library.MediaDetails
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Home: Netflix/Apple TV style. A fanart hero cycling through the newest films, then rows:
@@ -97,29 +100,72 @@ fun HomeScreen(
 ) {
     var removeEntry by remember { mutableStateOf<WatchProgressEntity?>(null) }
     var removeChannel by remember { mutableStateOf<ChannelEntity?>(null) }
+    val memory = LocalFocusMemory.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val continueWatchingNow by library.continueWatching.collectAsState()
+
+    // After a dialog closes, put the highlight back: on the tile next to a removed one, or the banner if the row went
+    fun afterDialog(nextKey: String?) {
+        memory ?: return
+        if (nextKey != null) memory.key = nextKey
+        scope.launch {
+            delay(150)
+            memory.restoreOrFallback()
+        }
+    }
+
     removeEntry?.let { entry ->
+        val row = "Continue Watching  ·  hold OK to remove"
+        val index = continueWatchingNow.indexOfFirst { it.key == entry.key }
+        val neighbour = (continueWatchingNow.getOrNull(index + 1) ?: continueWatchingNow.getOrNull(index - 1))
+        val neighbourKey = neighbour?.let { posterFocusKey(row, it.title, it.poster) }
         RemoveDialog(
             title = entry.title,
             message = "Remove this from Continue Watching?",
             actions =
                 listOf(
-                    "Remove" to { library.removeFromContinue(entry) },
-                    "Mark as watched" to { library.markWatched(entry) },
-                    "Clear all of Continue Watching" to { library.clearContinueWatching() },
+                    "Remove" to {
+                        library.removeFromContinue(entry)
+                        afterDialog(neighbourKey ?: "gone")
+                    },
+                    "Mark as watched" to {
+                        library.markWatched(entry)
+                        afterDialog(neighbourKey ?: "gone")
+                    },
+                    "Clear all of Continue Watching" to {
+                        library.clearContinueWatching()
+                        afterDialog("gone")
+                    },
                 ),
-            onDismiss = { removeEntry = null },
+            onDismiss = {
+                removeEntry = null
+                afterDialog(null)
+            },
         )
     }
     removeChannel?.let { channel ->
+        val row = "Recently Watched Channels  ·  hold OK to remove"
+        val index = recentChannels.indexOfFirst { it.streamId == channel.streamId }
+        val neighbour = recentChannels.getOrNull(index + 1) ?: recentChannels.getOrNull(index - 1)
+        val neighbourKey = neighbour?.let { channelFocusKey(row, it.streamId) }
         RemoveDialog(
             title = channel.name,
             message = "Remove this from Recently Watched Channels?",
             actions =
                 listOf(
-                    "Remove" to { onRemoveRecentChannel(channel) },
-                    "Clear all recent channels" to onClearRecentChannels,
+                    "Remove" to {
+                        onRemoveRecentChannel(channel)
+                        afterDialog(neighbourKey ?: "gone")
+                    },
+                    "Clear all recent channels" to {
+                        onClearRecentChannels()
+                        afterDialog("gone")
+                    },
                 ),
-            onDismiss = { removeChannel = null },
+            onDismiss = {
+                removeChannel = null
+                afterDialog(null)
+            },
         )
     }
     val recentMovies by library.recentMovies.collectAsState()
@@ -304,7 +350,14 @@ private fun HeroBanner(
     val drift = rememberInfiniteTransition(label = "drift")
     val zoom by drift.animateFloat(1f, 1.08f, infiniteRepeatable(tween(20_000, easing = LinearEasing), RepeatMode.Reverse), label = "zoom")
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    val memory = LocalFocusMemory.current
+    DisposableEffect(memory) {
+        // If a remembered tile has gone (removed), the highlight comes back to the banner's Play button
+        memory?.fallback = focus
+        onDispose { if (memory?.fallback === focus) memory.fallback = null }
+    }
+    // First visit: start on the banner. Coming back: the shell puts you back on the tile you were on.
+    LaunchedEffect(Unit) { if (memory?.key == null) runCatching { focus.requestFocus() } }
 
     Box(modifier = Modifier.fillMaxWidth().height(400.dp)) {
         Crossfade(
@@ -424,13 +477,24 @@ fun HomeRow(
             Box(Modifier.width(4.dp).height(18.dp).clip(RoundedCornerShape(2.dp)).background(AxiomColors.Gold))
             Text(title, color = AxiomColors.Text, fontSize = 21.sp, fontWeight = FontWeight.Bold)
         }
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = PaddingValues(horizontal = 40.dp, vertical = 14.dp),
-            content = content,
-        )
+        androidx.compose.runtime.CompositionLocalProvider(LocalTileRow provides title) {
+            LazyRow(
+                // Coming back into a row puts you on the tile you were last on in that row
+                modifier = Modifier.focusRestorer(),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                contentPadding = PaddingValues(horizontal = 40.dp, vertical = 14.dp),
+                content = content,
+            )
+        }
     }
 }
+
+/** Which Home/Search row a tile is in, so the same film in two rows is remembered separately. */
+val LocalTileRow = androidx.compose.runtime.compositionLocalOf { "" }
+
+fun posterFocusKey(row: String, title: String, image: String?) = "poster|$row|$title|$image"
+
+fun channelFocusKey(row: String, streamId: Long) = "channel|$row|$streamId"
 
 @Composable
 fun PosterTile(
@@ -448,7 +512,7 @@ fun PosterTile(
         modifier =
             Modifier
                 .width(132.dp)
-                .rememberFocus("poster|$title|$image")
+                .rememberFocus(posterFocusKey(LocalTileRow.current, title, image))
                 .onFocusChanged {
                     focused = it.isFocused
                     if (it.isFocused && !image.isNullOrBlank()) Backdrop.image = image
@@ -525,7 +589,7 @@ fun ChannelTile(
                 .glowFocus(focused, RoundedCornerShape(14.dp))
                 .clip(RoundedCornerShape(14.dp))
                 .background(if (focused) Color(0xE623262C) else Color(0xB316181C))
-                .rememberFocus("channel|${channel.streamId}")
+                .rememberFocus(channelFocusKey(LocalTileRow.current, channel.streamId))
                 .onFocusChanged { focused = it.isFocused }
                 .combinedClickable(onClick = onClick, onLongClick = onLongClick)
                 .padding(12.dp),

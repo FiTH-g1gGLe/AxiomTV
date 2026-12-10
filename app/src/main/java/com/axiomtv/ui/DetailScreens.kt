@@ -54,6 +54,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -166,7 +167,15 @@ fun SeriesDetailScreen(
             ?: allEpisodes.firstOrNull { ep -> progressMap[ep.id]?.finished != true }
             ?: allEpisodes.firstOrNull()
 
-    var selectedSeason by remember(seasonNumbers) { mutableIntStateOf(nextUp?.season ?: seasonNumbers.firstOrNull() ?: 1) }
+    // Saved (see the shell): coming back from an episode keeps the season you were on and highlights that episode
+    var savedSeason by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(-1) }
+    var lastEpisodeId by androidx.compose.runtime.saveable.rememberSaveable { mutableLongStateOf(-1L) }
+    var focusedOnce by remember { mutableStateOf(false) }
+    val episodeFocus = remember { FocusRequester() }
+    var selectedSeason by remember(seasonNumbers) {
+        mutableIntStateOf(savedSeason.takeIf { it in seasonNumbers } ?: nextUp?.season ?: seasonNumbers.firstOrNull() ?: 1)
+    }
+    LaunchedEffect(selectedSeason) { savedSeason = selectedSeason }
 
     DetailFrame(backdrop = loaded?.details?.backdrop ?: series.backdrop ?: series.poster) {
         DetailHeader(
@@ -177,7 +186,15 @@ fun SeriesDetailScreen(
             extra = if (seasonNumbers.isNotEmpty()) "${seasonNumbers.size} season${if (seasonNumbers.size == 1) "" else "s"}" else null,
         ) {
             val focus = remember { FocusRequester() }
-            LaunchedEffect(nextUp?.id) { if (nextUp != null) runCatching { focus.requestFocus() } }
+            // Only once when the page opens: marking an episode watched (hold OK) changes "next up", and used to
+            // yank the highlight back up to the Play button
+            LaunchedEffect(nextUp?.id) {
+                if (nextUp == null || focusedOnce) return@LaunchedEffect
+                focusedOnce = true
+                kotlinx.coroutines.delay(60)
+                val backOnEpisode = lastEpisodeId >= 0 && runCatching { episodeFocus.requestFocus() }.isSuccess
+                if (!backOnEpisode) runCatching { focus.requestFocus() }
+            }
             androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (nextUp != null) {
                 val inProgress = progressMap[nextUp.id]?.takeIf { !it.finished && it.positionMs > 0 }
@@ -221,14 +238,17 @@ fun SeriesDetailScreen(
             val episodes = seasons[selectedSeason].orEmpty()
             val rowState = rememberLazyListState()
             LaunchedEffect(selectedSeason, nextUp?.id) {
-                val index = episodes.indexOfFirst { it.id == nextUp?.id }
+                if (focusedOnce && lastEpisodeId >= 0) return@LaunchedEffect
+                val index = episodes.indexOfFirst { it.id == (if (lastEpisodeId >= 0) lastEpisodeId else nextUp?.id) }
                 if (index > 0) rowState.scrollToItem(index)
             }
             val fallback = loaded?.details?.backdrop ?: series.backdrop
             val play = { episode: XtreamEpisode ->
                 val p = progressMap[episode.id]?.takeIf { !it.finished }
+                lastEpisodeId = episode.id
                 onPlayEpisode(episode, episodes, p?.positionMs ?: 0)
             }
+            fun episodeModifier(episode: XtreamEpisode) = if (episode.id == lastEpisodeId) Modifier.focusRequester(episodeFocus) else Modifier
             val toggle = { episode: XtreamEpisode -> viewModel.toggleEpisodeWatched(series, episode) }
             when (style) {
                 EpisodeStyle.CARDS, EpisodeStyle.LARGE ->
@@ -245,6 +265,7 @@ fun SeriesDetailScreen(
                                 width = if (style == EpisodeStyle.LARGE) 380 else 260,
                                 onClick = { play(episode) },
                                 onLongClick = { toggle(episode) },
+                                modifier = episodeModifier(episode),
                             )
                         }
                     }
@@ -262,6 +283,7 @@ fun SeriesDetailScreen(
                                 width = 230,
                                 onClick = { play(episode) },
                                 onLongClick = { toggle(episode) },
+                                modifier = episodeModifier(episode),
                             )
                         }
                     }
@@ -275,6 +297,7 @@ fun SeriesDetailScreen(
                                 showImage = style == EpisodeStyle.LIST,
                                 onClick = { play(episode) },
                                 onLongClick = { toggle(episode) },
+                                modifier = episodeModifier(episode),
                             )
                         }
                     }
@@ -535,11 +558,12 @@ private fun EpisodeCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit = {},
     width: Int = 260,
+    modifier: Modifier = Modifier,
 ) {
     var focused by remember { mutableStateOf(false) }
     Column(
         modifier =
-            Modifier
+            modifier
                 .width(width.dp)
                 .onFocusChanged { focused = it.isFocused }
                 .combinedClickable(onClick = onClick, onLongClick = onLongClick),
@@ -664,11 +688,12 @@ private fun EpisodeListRow(
     showImage: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var focused by remember { mutableStateOf(false) }
     Row(
         modifier =
-            Modifier
+            modifier
                 .fillMaxWidth()
                 .glowFocus(focused, RoundedCornerShape(14.dp))
                 .clip(RoundedCornerShape(14.dp))

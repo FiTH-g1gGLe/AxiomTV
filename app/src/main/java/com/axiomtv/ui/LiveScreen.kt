@@ -502,6 +502,8 @@ fun LiveScreen(
                 onLivePause = { hybrid.toggleLivePause() },
                 onGoLive = { hybrid.goLive() },
                 onExtraKey = { handleLiveKey(it) },
+                // After the sleep screen or the help box closes, the remote works on the picture again
+                refocusKey = sleeping to errorState.showHelp,
                 nowProgramme = nowNext.first,
                 nextProgramme = nowNext.second,
                 sleepLabel = sleepLabel,
@@ -614,9 +616,14 @@ private fun FullscreenLayer(
     onGoLive: () -> Unit = {},
     /** Keys handled by the Live screen itself (number keys, play/pause...) before the usual ones */
     onExtraKey: (Key) -> Boolean = { false },
+    /** Changes when something that took the remote away (sleep screen, help) closes, to take it back */
+    refocusKey: Any? = null,
 ) {
     val focusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+    LaunchedEffect(refocusKey) {
+        delay(50)
+        runCatching { focusRequester.requestFocus() }
+    }
 
     Box(
         modifier =

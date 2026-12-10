@@ -201,6 +201,13 @@ fun VodPlayerScreen(
 
     val rootFocus = remember { FocusRequester() }
     val playFocus = remember { FocusRequester() }
+    // The help box takes the remote; give it back to the player when it closes
+    LaunchedEffect(errorState.showHelp) {
+        if (!errorState.showHelp) {
+            delay(50)
+            runCatching { rootFocus.requestFocus() }
+        }
+    }
 
     val view = LocalView.current
     DisposableEffect(view) {

@@ -75,7 +75,9 @@ fun ProviderAccountScreen(
             ErrorAction("Help") { state.showHelp = true },
         )
 
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    LaunchedEffect(state.showHelp) {
+        if (!state.showHelp) runCatching { focus.requestFocus() }
+    }
     BackHandler { viewModel.dismissProviderProblem() }
 
     Box(

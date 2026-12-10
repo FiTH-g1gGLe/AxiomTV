@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -58,6 +59,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -106,11 +109,24 @@ fun NavRail(
     ) {
         val compact = maxHeight < 460.dp
         val viewport = maxHeight
+        // Moving Left into the menu always lands on the page you're on, not whichever icon happens to be nearest
+        val requesters = androidx.compose.runtime.remember { Section.entries.associateWith { androidx.compose.ui.focus.FocusRequester() } }
+        var railHadFocus by androidx.compose.runtime.remember { mutableStateOf(false) }
+        var currentHasFocus by androidx.compose.runtime.remember { mutableStateOf(false) }
+        val railScope = androidx.compose.runtime.rememberCoroutineScope()
+        fun item(section: Section) = Modifier.focusRequester(requesters.getValue(section))
         Column(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .onFocusChanged { state ->
+                        if (state.hasFocus && !railHadFocus) {
+                            railScope.launch {
+                                if (!currentHasFocus) runCatching { requesters[current]?.requestFocus() }
+                            }
+                        }
+                        railHadFocus = state.hasFocus
+                    }.verticalScroll(rememberScrollState())
                     .heightIn(min = viewport)
                     .padding(vertical = if (compact) 10.dp else 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -125,19 +141,19 @@ fun NavRail(
                     contentDescription = "AxiomTV",
                     modifier = Modifier.width(if (compact) 44.dp else 56.dp).padding(bottom = if (compact) 6.dp else 16.dp),
                 )
-                RailItem(Icons.Filled.Search, "Search", current == Section.SEARCH, compact) { onSelect(Section.SEARCH) }
-                RailItem(Icons.Filled.Home, "Home", current == Section.HOME, compact) { onSelect(Section.HOME) }
-                RailItem(AxiomIcons.LiveTv, "Live TV", current == Section.LIVE, compact) { onSelect(Section.LIVE) }
-                RailItem(AxiomIcons.Movie, "Movies", current == Section.MOVIES, compact) { onSelect(Section.MOVIES) }
-                RailItem(AxiomIcons.Series, "Series", current == Section.SERIES, compact) { onSelect(Section.SERIES) }
+                RailItem(Icons.Filled.Search, "Search", current == Section.SEARCH, compact, item(Section.SEARCH).onFocusChanged { if (current == Section.SEARCH) currentHasFocus = it.isFocused }) { onSelect(Section.SEARCH) }
+                RailItem(Icons.Filled.Home, "Home", current == Section.HOME, compact, item(Section.HOME).onFocusChanged { if (current == Section.HOME) currentHasFocus = it.isFocused }) { onSelect(Section.HOME) }
+                RailItem(AxiomIcons.LiveTv, "Live TV", current == Section.LIVE, compact, item(Section.LIVE).onFocusChanged { if (current == Section.LIVE) currentHasFocus = it.isFocused }) { onSelect(Section.LIVE) }
+                RailItem(AxiomIcons.Movie, "Movies", current == Section.MOVIES, compact, item(Section.MOVIES).onFocusChanged { if (current == Section.MOVIES) currentHasFocus = it.isFocused }) { onSelect(Section.MOVIES) }
+                RailItem(AxiomIcons.Series, "Series", current == Section.SERIES, compact, item(Section.SERIES).onFocusChanged { if (current == Section.SERIES) currentHasFocus = it.isFocused }) { onSelect(Section.SERIES) }
             }
             Column(
                 modifier = Modifier.padding(top = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 10.dp),
             ) {
-                RailItem(Icons.Rounded.History, "Catch-up", current == Section.CATCHUP, compact) { onSelect(Section.CATCHUP) }
-                RailItem(Icons.Filled.Settings, "Settings", current == Section.SETTINGS, compact) { onSelect(Section.SETTINGS) }
+                RailItem(Icons.Rounded.History, "Catch-up", current == Section.CATCHUP, compact, item(Section.CATCHUP).onFocusChanged { if (current == Section.CATCHUP) currentHasFocus = it.isFocused }) { onSelect(Section.CATCHUP) }
+                RailItem(Icons.Filled.Settings, "Settings", current == Section.SETTINGS, compact, item(Section.SETTINGS).onFocusChanged { if (current == Section.SETTINGS) currentHasFocus = it.isFocused }) { onSelect(Section.SETTINGS) }
             }
         }
     }
@@ -157,12 +173,13 @@ private fun RailItem(
     label: String,
     selected: Boolean,
     compact: Boolean = false,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
     Box(
         modifier =
-            Modifier
+            modifier
                 .fillMaxWidth()
                 .onFocusChanged { focused = it.isFocused }
                 .clickable(onClick = onClick),
@@ -298,19 +315,23 @@ fun LibraryGrid(
                 AxiomPillButton(sortLabel, onClick = onCycleSort, icon = Icons.AutoMirrored.Rounded.Sort)
             }
             Spacer(Modifier.height(10.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Coming up from the posters lands on the category you're in (then whichever you were last on)
+            val selectedPill = androidx.compose.runtime.remember { androidx.compose.ui.focus.FocusRequester() }
+            fun pill(selected: Boolean) = if (selected) Modifier.focusRequester(selectedPill) else Modifier
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.focusRestorer(selectedPill)) {
                 item(key = "__all__") {
-                    AxiomPillButton("All", onClick = { onSelectCategory(null) }, highlighted = selectedCategory == null)
+                    AxiomPillButton("All", onClick = { onSelectCategory(null) }, highlighted = selectedCategory == null, modifier = pill(selectedCategory == null))
                 }
                 item(key = "__favourites__") {
                     val favId = com.axiomtv.data.AxiomRepository.FAVOURITES_CATEGORY
-                    AxiomPillButton(favouritesLabel, onClick = { onSelectCategory(favId) }, highlighted = selectedCategory == favId, icon = Icons.Rounded.Star)
+                    AxiomPillButton(favouritesLabel, onClick = { onSelectCategory(favId) }, highlighted = selectedCategory == favId, icon = Icons.Rounded.Star, modifier = pill(selectedCategory == favId))
                 }
                 items(categories, key = { it.categoryId }) { category ->
                     AxiomPillButton(
                         category.name,
                         onClick = { onSelectCategory(category.categoryId) },
                         highlighted = selectedCategory == category.categoryId,
+                        modifier = pill(selectedCategory == category.categoryId),
                     )
                 }
             }
@@ -344,7 +365,8 @@ fun LibraryGrid(
                         contentPadding = PaddingValues(top = 16.dp, bottom = 32.dp, start = 12.dp, end = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(gap),
                         verticalArrangement = Arrangement.spacedBy(if (style == LibraryStyle.WALL) 8.dp else 20.dp),
-                        modifier = Modifier.fillMaxSize(),
+                        // Coming back down from the categories lands on the poster you were on
+                        modifier = Modifier.fillMaxSize().focusRestorer(),
                     ) {
                         items(items, key = { it.key }) { item ->
                             val focusedArt = { focusedPoster = item.backdrop ?: item.poster }

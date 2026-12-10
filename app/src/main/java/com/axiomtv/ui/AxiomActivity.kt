@@ -370,14 +370,20 @@ private fun AppShell(
 
         is Screen.MovieDetail -> {
             key(top) {
-                MovieDetailScreen(top.movie, library) { start -> stack.add(Screen.PlayMovie(top.movie, start)) }
+                // Saved state: scroll position and highlighted button survive playing the film and coming back
+                screenStates.SaveableStateProvider("movie|${top.movie.streamId}") {
+                    MovieDetailScreen(top.movie, library) { start -> stack.add(Screen.PlayMovie(top.movie, start)) }
+                }
             }
         }
 
         is Screen.SeriesDetail -> {
             key(top) {
-                SeriesDetailScreen(top.series, library, viewModel.settings) { episode, seasonEpisodes, start ->
-                    stack.add(Screen.PlayEpisode(top.series, episode, seasonEpisodes, start))
+                // Saved state: the season, scroll position and the episode you played survive playing it and coming back
+                screenStates.SaveableStateProvider("series|${top.series.seriesId}") {
+                    SeriesDetailScreen(top.series, library, viewModel.settings) { episode, seasonEpisodes, start ->
+                        stack.add(Screen.PlayEpisode(top.series, episode, seasonEpisodes, start))
+                    }
                 }
             }
         }

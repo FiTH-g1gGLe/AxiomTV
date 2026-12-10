@@ -197,8 +197,28 @@ class FocusMemory {
     var key by androidx.compose.runtime.mutableStateOf<String?>(null)
     val requester = androidx.compose.ui.focus.FocusRequester()
 
-    /** Puts the highlight back on the remembered tile; false if there isn't one on screen. */
-    fun restore(): Boolean = key != null && runCatching { requester.requestFocus() }.isSuccess
+    /** True while the remembered tile actually has the highlight. */
+    internal var holding = false
+
+    /** Where the highlight goes when the remembered tile has gone (e.g. it was removed): the screen sets this. */
+    var fallback: androidx.compose.ui.focus.FocusRequester? = null
+
+    /**
+     * Puts the highlight back on the remembered tile. Returns false (so the key press carries on as normal) when that
+     * tile isn't on screen any more, instead of swallowing the press and leaving you stuck.
+     */
+    fun restore(): Boolean {
+        if (key == null) return false
+        runCatching { requester.requestFocus() }
+        return holding
+    }
+
+    /** [restore], or the screen's fallback if the remembered tile has gone. */
+    fun restoreOrFallback(): Boolean {
+        if (restore()) return true
+        val f = fallback ?: return false
+        return runCatching { f.requestFocus() }.isSuccess
+    }
 }
 
 val LocalFocusMemory = androidx.compose.runtime.staticCompositionLocalOf<FocusMemory?> { null }
@@ -209,5 +229,32 @@ fun Modifier.rememberFocus(key: Any): Modifier =
         val memory = LocalFocusMemory.current ?: return@composed Modifier
         val id = key.toString()
         (if (memory.key == id) Modifier.focusRequester(memory.requester) else Modifier)
-            .onFocusChanged { if (it.isFocused) memory.key = id }
+            .onFocusChanged {
+                if (it.isFocused) {
+                    memory.key = id
+                    memory.holding = true
+                } else if (memory.key == id) {
+                    memory.holding = false
+                }
+            }
+    }
+
+/**
+ * Put this on a button that opens a dialog or menu: when [open] goes back to false the highlight returns to the
+ * button, so you're never left with nothing highlighted after closing it.
+ */
+fun Modifier.returnFocusWhenClosed(open: Boolean): Modifier =
+    composed {
+        val requester = androidx.compose.runtime.remember { androidx.compose.ui.focus.FocusRequester() }
+        var wasOpen by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+        androidx.compose.runtime.LaunchedEffect(open) {
+            if (open) {
+                wasOpen = true
+            } else if (wasOpen) {
+                wasOpen = false
+                kotlinx.coroutines.delay(80)
+                runCatching { requester.requestFocus() }
+            }
+        }
+        Modifier.focusRequester(requester)
     }

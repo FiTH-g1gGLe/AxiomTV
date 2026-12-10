@@ -96,8 +96,9 @@ fun GroupManager(
                     highlighted = !hidden,
                     modifier = if (index == 0) Modifier.focusRequester(first) else Modifier,
                 )
-                AxiomPillButton("", onClick = { viewModel.groupPrefs.move(all, category.categoryId, -1) }, enabled = index > 0, icon = Icons.Rounded.KeyboardArrowUp)
-                AxiomPillButton("", onClick = { viewModel.groupPrefs.move(all, category.categoryId, 1) }, enabled = index < all.lastIndex, icon = Icons.Rounded.KeyboardArrowDown)
+                // Always enabled: greying out the arrow you're on (when a group reaches the top/bottom) used to lose the highlight
+                AxiomPillButton("", onClick = { if (index > 0) viewModel.groupPrefs.move(all, category.categoryId, -1) }, icon = Icons.Rounded.KeyboardArrowUp)
+                AxiomPillButton("", onClick = { if (index < all.lastIndex) viewModel.groupPrefs.move(all, category.categoryId, 1) }, icon = Icons.Rounded.KeyboardArrowDown)
             }
         }
     }

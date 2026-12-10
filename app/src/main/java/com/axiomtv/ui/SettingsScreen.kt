@@ -96,18 +96,26 @@ fun SettingsScreen(
                 Toast.makeText(context, backupStatus, Toast.LENGTH_SHORT).show()
             }
         }
+    // Kept outside the group manager so the list stays scrolled where it was when you come back from it
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val memory = LocalFocusMemory.current
     if (managingGroups) {
         GroupManager(viewModel = viewModel, onBack = { managingGroups = false })
         return
     }
     val firstRow = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { firstRow.requestFocus() } }
+    // First visit: top row. Coming back (from the group manager or another page): the row you were on
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(60)
+        if (memory?.restore() != true) runCatching { firstRow.requestFocus() }
+    }
 
     fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
     fun engineName(engine: Engine) = if (engine == Engine.EXO) "ExoPlayer" else "mpv"
     val dateFormat = remember { SimpleDateFormat("d MMM yyyy, HH:mm", Locale.UK) }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 40.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -164,7 +172,7 @@ fun SettingsScreen(
 
         item { SettingsHeader("TV guide & channels", Icons.Rounded.LiveTv) }
         item {
-            SettingsRow("TV guide source", if (account.epgUrl == null) "Provider's guide" else "Custom link") {
+            SettingsRow("TV guide source", if (account.epgUrl == null) "Provider's guide" else "Custom link", modifier = Modifier.returnFocusWhenClosed(showSourceDialog)) {
                 showSourceDialog = true
             }
         }
@@ -304,13 +312,13 @@ fun SettingsScreen(
         if (licence.manager.unlocked) {
             item {
                 var showMove by remember { mutableStateOf(false) }
-                SettingsRow("Move to another device", null, hint = "Get a code to unlock a new device. This device locks once the new one is unlocked.") { showMove = true }
+                SettingsRow("Move to another device", null, hint = "Get a code to unlock a new device. This device locks once the new one is unlocked.", modifier = Modifier.returnFocusWhenClosed(showMove)) { showMove = true }
                 if (showMove) MoveCodeDialog(manager = licence.manager, onDismiss = { showMove = false })
             }
         }
         item {
             var showDiscord by remember { mutableStateOf(false) }
-            SettingsRow("Link Discord", null, hint = "Get a code to type after /verify in the AxiomTV Discord, for your roles.") { showDiscord = true }
+            SettingsRow("Link Discord", null, hint = "Get a code to type after /verify in the AxiomTV Discord, for your roles.", modifier = Modifier.returnFocusWhenClosed(showDiscord)) { showDiscord = true }
             if (showDiscord) DiscordLinkDialog(manager = licence.manager, onDismiss = { showDiscord = false })
         }
         item { SettingsRow("Preview unlock screen", null, hint = "See the payment screen locked devices get.") { licence.manager.previewing = true } }
@@ -411,6 +419,7 @@ private fun SettingsRow(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
                 .background(if (focused) Color(0xFF23262C) else Color.Transparent)
+                .rememberFocus("settings|$title")
                 .onFocusChanged { focused = it.isFocused }
                 .clickable(onClick = onClick)
                 .padding(horizontal = 14.dp, vertical = 12.dp),
